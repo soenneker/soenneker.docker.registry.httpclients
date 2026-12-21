@@ -16,9 +16,14 @@ public sealed class DockerRegistryOpenApiHttpClient : IDockerRegistryOpenApiHttp
 {
     private readonly IHttpClientCache _httpClientCache;
     private readonly IConfiguration _config;
-    private readonly string _cacheKey = $"{nameof(DockerRegistryOpenApiHttpClient)}:{Guid.NewGuid():N}";
+    private const string _cacheKeyPrefix = nameof(DockerRegistryOpenApiHttpClient) + ":";
+    private readonly string _cacheKey = string.Create(_cacheKeyPrefix.Length + 32, Guid.NewGuid(), static (buffer, id) =>
+    {
+        _cacheKeyPrefix.AsSpan().CopyTo(buffer);
+        id.TryFormat(buffer[_cacheKeyPrefix.Length..], out _, "N");
+    });
 
-    private const string _prodBaseUrl = "https://registry-1.docker.io";
+    private static readonly Uri _prodBaseAddress = new("https://registry-1.docker.io");
 
     public DockerRegistryOpenApiHttpClient(IHttpClientCache httpClientCache, IConfiguration config)
     {
@@ -28,16 +33,17 @@ public sealed class DockerRegistryOpenApiHttpClient : IDockerRegistryOpenApiHttp
 
     public ValueTask<HttpClient> Get(CancellationToken cancellationToken = default)
     {
-        return _httpClientCache.Get(_cacheKey, (config: _config, baseUrl: _config["Registry:ClientBaseUrl"] ?? _prodBaseUrl), static state =>
+        return _httpClientCache.Get(_cacheKey, _config, static config =>
         {
-            var apiKey = state.config.GetStringStrict("DockerRegistry:AccessToken");
-            string authHeaderName = state.config["Registry:AuthHeaderName"] ?? "Authorization";
-            string authHeaderValueTemplate = state.config["Registry:AuthHeaderValueTemplate"] ?? "Bearer {token}";
-            string authHeaderValue = authHeaderValueTemplate.Replace("{token}", apiKey, StringComparison.Ordinal);
+            string? baseUrl = config["Registry:ClientBaseUrl"];
+            var apiKey = config.GetStringStrict("DockerRegistry:AccessToken");
+            string authHeaderName = config["Registry:AuthHeaderName"] ?? "Authorization";
+            string? template = config["Registry:AuthHeaderValueTemplate"];
+            string authHeaderValue = template is null ? "Bearer " + apiKey : template.Replace("{token}", apiKey, StringComparison.Ordinal);
 
             return new HttpClientOptions
             {
-                BaseAddress = new Uri(state.baseUrl),
+                BaseAddress = baseUrl is null ? _prodBaseAddress : new Uri(baseUrl),
                 DefaultRequestHeaders = new Dictionary<string, string>
                 {
                     {authHeaderName, authHeaderValue},
